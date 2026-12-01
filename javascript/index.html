@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#a43b13">
+    <meta name="description" content="An alarm clock with four puzzles to help you wake up.">
+    <title>Alarm Check</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <main id="app"></main>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <noscript>Alarm Check needs JavaScript enabled to run alarms and puzzles.</noscript>
+    <script type="module">
+      import { createApp } from './src/app.js';
+      createApp(document.querySelector('#app'));
+    </script>
+  </body>
+</html>
