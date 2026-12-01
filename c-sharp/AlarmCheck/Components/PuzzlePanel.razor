@@ -1,0 +1,220 @@
+@implements IDisposable
+
+<div class="puzzle" aria-live="off">
+    @if (Type == "binary")
+    {
+        <p class="puzzle-message" role="status">@message</p>
+        <div class="binary-number">@binary</div>
+        <input class="answer" type="text" inputmode="numeric" placeholder="Answer" aria-label="Decimal answer"
+               @bind="answer" @bind:event="oninput" @onkeydown="BinaryKey" disabled="@busy" />
+        <button class="primary" @onclick="CheckBinary" disabled="@busy">Check</button>
+    }
+    else if (Type == "simon")
+    {
+        <p class="puzzle-message" role="status">@message</p>
+        <div class="simon-grid">
+            @for (int i = 0; i < 4; i++)
+            {
+                int index = i;
+                <button class="simon @colors[index] @(lit == index ? "lit" : "")"
+                        disabled="@busy" aria-label="@colors[index]" @onclick="() => TapSimon(index)"></button>
+            }
+        </div>
+    }
+    else if (Type == "memory")
+    {
+        <p class="puzzle-message">Find all the matching pairs</p>
+        <div class="memory-grid">
+            @for (int i = 0; i < deck.Count; i++)
+            {
+                int index = i;
+                bool revealed = matched.Contains(index) || first == index || second == index;
+                <button class="memory-card @(matched.Contains(index) ? "matched" : "") @(revealed ? "revealed" : "")"
+                        aria-label="@(revealed ? symbols[deck[index]] : $"Card {index + 1}")"
+                        disabled="@(busy || matched.Contains(index) || first == index)"
+                        @onclick="() => Flip(index)">@(revealed ? symbols[deck[index]] : "?")</button>
+            }
+        </div>
+    }
+    else if (Type == "odd" && oddRound != null)
+    {
+        <p class="puzzle-message">Tap the one that is different (@roundNumber/3)</p>
+        <p class="feedback" role="status">@message</p>
+        <div class="odd-grid">
+            @for (int i = 0; i < oddRound.Items.Length; i++)
+            {
+                int index = i;
+                <button class="odd-card" disabled="@busy" @onclick="() => PickOdd(index)">@oddRound.Items[index]</button>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Type { get; set; } = "binary";
+    [Parameter] public EventCallback OnSolved { get; set; }
+    [Parameter] public EventCallback OnMistake { get; set; }
+    private readonly Random random = new();
+    private readonly CancellationTokenSource lifetime = new();
+    private bool disposed;
+    private bool busy;
+    private string message = "";
+    private string binary = "", answer = "";
+    private readonly string[] colors = { "red", "green", "blue", "yellow" };
+    private List<int> sequence = new(), taps = new();
+    private int lit = -1;
+    private readonly string[] symbols = { "🍎", "🐶", "⭐", "🚗", "🎈", "🌙" };
+    private List<int> deck = new();
+    private HashSet<int> matched = new();
+    private int? first, second;
+    private OddRound? oddRound;
+    private int roundNumber = 1;
+
+    protected override void OnInitialized()
+    {
+        switch (Type)
+        {
+            case "binary":
+                binary = PuzzleLogic.RandomBinary(random, 5);
+                message = "Convert this binary number to decimal";
+                break;
+            case "simon":
+                sequence = PuzzleLogic.MakeSequence(random, 4);
+                busy = true;
+                message = "Watch the pattern...";
+                break;
+            case "memory":
+                deck = PuzzleLogic.MakeDeck(random, 6);
+                break;
+            case "odd":
+                oddRound = PuzzleLogic.MakeOddRound(random, 16);
+                break;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && Type == "simon") await PlaySimon();
+    }
+
+    private async Task BinaryKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await CheckBinary();
+    }
+
+    private async Task CheckBinary()
+    {
+        if (busy || disposed) return;
+        busy = true;
+        if (PuzzleLogic.CheckBinary(binary, answer)) await OnSolved.InvokeAsync();
+        else
+        {
+            answer = "";
+            message = "Nope, try again";
+            await OnMistake.InvokeAsync();
+            busy = false;
+        }
+    }
+
+    private async Task PlaySimon()
+    {
+        if (disposed) return;
+        busy = true;
+        taps.Clear();
+        lit = -1;
+        message = "Watch the pattern...";
+        StateHasChanged();
+        try
+        {
+            await Task.Delay(700, lifetime.Token);
+            foreach (int color in sequence)
+            {
+                lit = color;
+                StateHasChanged();
+                await Task.Delay(600, lifetime.Token);
+                lit = -1;
+                StateHasChanged();
+                await Task.Delay(250, lifetime.Token);
+            }
+            busy = false;
+            message = "Your turn! Tap them in the same order";
+            StateHasChanged();
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task TapSimon(int index)
+    {
+        if (busy || disposed) return;
+        taps.Add(index);
+        if (!PuzzleLogic.SimonOk(sequence, taps))
+        {
+            busy = true;
+            message = "Wrong! Watch again";
+            await OnMistake.InvokeAsync();
+            if (disposed) return;
+            try { await Task.Delay(800, lifetime.Token); }
+            catch (OperationCanceledException) { return; }
+            await PlaySimon();
+        }
+        else if (PuzzleLogic.SimonDone(sequence, taps))
+        {
+            busy = true;
+            await OnSolved.InvokeAsync();
+        }
+        else message = $"{taps.Count} / {sequence.Count}";
+    }
+
+    private async Task Flip(int index)
+    {
+        if (busy || disposed || matched.Contains(index) || first == index) return;
+        if (first == null) { first = index; return; }
+        second = index;
+        if (PuzzleLogic.IsMatch(deck, first.Value, index))
+        {
+            matched.Add(first.Value);
+            matched.Add(index);
+            first = second = null;
+            if (matched.Count == deck.Count)
+            {
+                busy = true;
+                await OnSolved.InvokeAsync();
+            }
+        }
+        else
+        {
+            // A missed match does not count as a mistake in the original app.
+            busy = true;
+            try { await Task.Delay(800, lifetime.Token); }
+            catch (OperationCanceledException) { return; }
+            first = second = null;
+            busy = false;
+        }
+    }
+
+    private async Task PickOdd(int index)
+    {
+        if (busy || disposed || oddRound == null) return;
+        busy = true;
+        if (PuzzleLogic.CheckOdd(oddRound, index))
+        {
+            if (roundNumber == 3) { await OnSolved.InvokeAsync(); return; }
+            roundNumber++;
+            oddRound = PuzzleLogic.MakeOddRound(random, 16);
+            message = "Nice!";
+        }
+        else
+        {
+            message = "Not that one";
+            await OnMistake.InvokeAsync();
+        }
+        busy = false;
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

@@ -1,0 +1,307 @@
+@implements IDisposable
+@inject IJSRuntime JS
+
+<PageTitle>Alarm Check</PageTitle>
+<div class="shell">
+    <header>
+        @if (screen is "edit" or "achievements" or "done")
+        {
+            <button class="icon" @onclick="GoHome" aria-label="Back">←</button>
+        }
+        <h1>@Title</h1>
+        @if (screen == "home" && ready)
+        {
+            <button class="icon" @onclick="ShowAchievements" title="Achievements" aria-label="Achievements">🏆</button>
+        }
+    </header>
+    @if (!string.IsNullOrEmpty(storageError))
+    {
+        <p class="notice" role="alert">@storageError</p>
+    }
+    @if (!ready)
+    {
+        <p class="empty">Loading alarms…</p>
+    }
+    else if (screen == "home")
+    {
+        <p class="hint">Keep this page open for scheduled alarms.</p>
+        @if (data.Alarms.Count == 0)
+        {
+            <p class="empty">No alarms yet. Tap + to add one.</p>
+        }
+        @foreach (var alarm in data.Alarms)
+        {
+            <div class="alarm-row" @key="alarm.Id">
+                <button class="alarm-text" @onclick="() => Edit(alarm)">
+                    <span class="alarm-time">@alarm.TimeText()</span>
+                    <span class="muted">@AlarmDescription(alarm)</span>
+                </button>
+                <button class="icon" title="Test alarm now" aria-label="Test alarm now" @onclick="() => StartAlarm(alarm, false)">▶</button>
+                <label class="switch" title="Enable or disable alarm">
+                    <input type="checkbox" checked="@alarm.Enabled" @onchange="e => Toggle(alarm, e)" aria-label="Enable alarm" />
+                    <span></span>
+                </label>
+                <button class="icon danger" title="Delete alarm" aria-label="Delete alarm" @onclick="() => Delete(alarm)">×</button>
+            </div>
+        }
+        <button class="fab" @onclick="() => Edit(null)" aria-label="Add alarm" title="Add alarm">+</button>
+    }
+    else if (screen == "edit")
+    {
+        <section class="panel">
+            <label for="time">Alarm time</label>
+            <input id="time" class="time-input" type="time" @bind="editTime" @bind:format="HH:mm" />
+            <label for="label">Label (optional)</label>
+            <input id="label" type="text" placeholder="e.g. Class" @bind="editLabel" @bind:event="oninput" />
+            <h2>Puzzles to turn it off</h2>
+            @foreach (string puzzle in PuzzleCatalog.All)
+            {
+                <label class="check-row">
+                    <input type="checkbox" checked="@picked.Contains(puzzle)" @onchange="e => Pick(puzzle, e)" />
+                    @PuzzleCatalog.Names[puzzle]
+                </label>
+            }
+            @if (editError != "") { <p class="notice" role="alert">@editError</p> }
+            <button class="primary wide" @onclick="SaveAlarm">Save</button>
+            <button class="secondary wide" @onclick="GoHome">Cancel</button>
+        </section>
+    }
+    else if (screen == "ring" && active != null)
+    {
+        <section class="ring panel">
+            <div class="alarm-icon" aria-hidden="true">⏰</div>
+            <div class="alarm-time">@active.TimeText()</div>
+            @if (active.Label != "") { <p>@active.Label</p> }
+            <p class="muted">Puzzle @(puzzleIndex + 1) of @active.Puzzles.Count · @mistakes mistake(s)</p>
+            <progress value="@(puzzleIndex)" max="@active.Puzzles.Count"></progress>
+            <h2>@PuzzleCatalog.Names[active.Puzzles[puzzleIndex]]</h2>
+            <PuzzlePanel @key="(session, puzzleIndex)" Type="@(active.Puzzles[puzzleIndex])" OnSolved="Solved" OnMistake="Mistake" />
+            @if (newOnes.Count > 0)
+            {
+                <p class="achievement-toast" role="status">Unlocked: @Achievements.Find(newOnes[^1]).Name</p>
+            }
+            @if (confirmDismiss)
+            {
+                <div class="confirm" role="alert">
+                    <strong>Emergency dismiss?</strong>
+                    <p>This turns the alarm off but won't count it.</p>
+                    <button class="secondary" @onclick="() => confirmDismiss = false">Cancel</button>
+                    <button class="danger-button" @onclick="GoHome">Dismiss</button>
+                </div>
+            }
+            else
+            {
+                <button class="text-button danger" @onclick="() => confirmDismiss = true">Emergency dismiss</button>
+            }
+        </section>
+    }
+    else if (screen == "done")
+    {
+        <section class="panel done">
+            <div class="alarm-icon">✅</div>
+            <h2>Alarm dismissed!</h2>
+            <p>Time taken: @((int)elapsed.TotalMinutes)m @elapsed.Seconds s</p>
+            <p>Mistakes: @mistakes</p>
+            @if (newOnes.Count > 0)
+            {
+                <h2>New achievements</h2>
+                @foreach (string id in newOnes)
+                {
+                    var achievement = Achievements.Find(id);
+                    <p>@achievement.Icon @achievement.Name</p>
+                }
+            }
+            <button class="primary wide" @onclick="GoHome">Back to alarms</button>
+        </section>
+    }
+    else if (screen == "achievements")
+    {
+        <section class="stats panel">
+            <h2>@data.Tracker.Unlocked.Count / @Achievements.All.Length unlocked</h2>
+            <div class="stat-grid">
+                <div><strong>@data.Tracker.PuzzlesDone</strong>Puzzles solved</div>
+                <div><strong>@data.Tracker.AlarmsDone</strong>Alarms done</div>
+                <div><strong>@data.Tracker.Mistakes</strong>Mistakes</div>
+                <div><strong>@data.Tracker.Streak</strong>Day streak</div>
+            </div>
+        </section>
+        @foreach (var achievement in Achievements.All)
+        {
+            bool unlocked = data.Tracker.Unlocked.TryGetValue(achievement.Id, out string? date);
+            <div class="achievement-row">
+                <span class="achievement-icon @(unlocked ? "" : "locked")">@achievement.Icon</span>
+                <div><strong>@achievement.Name</strong><p class="muted">@achievement.Description</p></div>
+                <span class="earned">@(unlocked ? date : "🔒")</span>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private const string StorageKey = "alarm-check-csharp-v1";
+    private SavedData data = new();
+    private string screen = "home";
+    private bool ready;
+    private string storageError = "";
+    private readonly CancellationTokenSource lifetime = new();
+    private Guid? editingId;
+    private DateTime editTime = DateTime.Now;
+    private string editLabel = "";
+    private HashSet<string> picked = new();
+    private string editError = "";
+    private Alarm? active;
+    private int puzzleIndex, mistakes, session;
+    private DateTime started;
+    private TimeSpan elapsed;
+    private List<string> newOnes = new();
+    private bool confirmDismiss;
+
+    private string Title => screen switch
+    {
+        "edit" => editingId == null ? "New Alarm" : "Edit Alarm",
+        "ring" => "Alarm ringing!", "done" => "Alarm complete",
+        "achievements" => "Achievements", _ => "Alarm Check"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            string? json = await JS.InvokeAsync<string?>("localStorage.getItem", StorageKey);
+            if (json != null) data = JsonSerializer.Deserialize(json, StorageJsonContext.Default.SavedData) ?? new();
+        }
+        catch (Exception) { storageError = "Saved progress could not be loaded."; }
+        SortAlarms();
+        ready = true;
+        _ = WatchAlarms(lifetime.Token);
+    }
+
+    private async Task WatchAlarms(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                await InvokeAsync(async () =>
+                {
+                    if (token.IsCancellationRequested || screen is "ring" or "done") return;
+                    Alarm? due = data.Alarms.FirstOrDefault(a => a.ShouldRing(DateTime.Now));
+                    if (due != null) { await StartAlarm(due, true); StateHasChanged(); }
+                });
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task SaveData()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("localStorage.setItem", StorageKey, JsonSerializer.Serialize(data, StorageJsonContext.Default.SavedData));
+            storageError = "";
+        }
+        catch (Exception) { storageError = "Browser storage is unavailable. Changes may not survive a reload."; }
+    }
+
+    private void SortAlarms() => data.Alarms.Sort((a, b) => (a.Hour * 60 + a.Minute).CompareTo(b.Hour * 60 + b.Minute));
+    private static string AlarmDescription(Alarm a) => (a.Label == "" ? "" : a.Label + " • ") +
+        string.Join(", ", a.Puzzles.Select(p => PuzzleCatalog.Names[p]));
+
+    private void Edit(Alarm? alarm)
+    {
+        editingId = alarm?.Id;
+        editTime = alarm == null ? DateTime.Now : DateTime.Today.AddHours(alarm.Hour).AddMinutes(alarm.Minute);
+        editLabel = alarm?.Label ?? "";
+        picked = new HashSet<string>(alarm?.Puzzles ?? new List<string> { "binary" });
+        editError = "";
+        screen = "edit";
+    }
+
+    private void Pick(string puzzle, ChangeEventArgs e)
+    {
+        if (e.Value is true) picked.Add(puzzle);
+        else picked.Remove(puzzle);
+    }
+
+    private async Task SaveAlarm()
+    {
+        if (picked.Count == 0) { editError = "Pick at least one puzzle."; return; }
+        Alarm? old = data.Alarms.FirstOrDefault(a => a.Id == editingId);
+        var alarm = new Alarm
+        {
+            Id = editingId ?? Guid.NewGuid(), Hour = editTime.Hour, Minute = editTime.Minute,
+            Label = editLabel.Trim(), Enabled = old?.Enabled ?? true,
+            Puzzles = PuzzleCatalog.All.Where(picked.Contains).ToList()
+        };
+        if (old != null) data.Alarms.Remove(old);
+        data.Alarms.Add(alarm);
+        SortAlarms();
+        GoHome();
+        await SaveData();
+    }
+
+    private async Task Toggle(Alarm alarm, ChangeEventArgs e)
+    {
+        alarm.Enabled = e.Value is true;
+        await SaveData();
+    }
+
+    private async Task Delete(Alarm alarm)
+    {
+        data.Alarms.Remove(alarm);
+        await SaveData();
+    }
+
+    private async Task StartAlarm(Alarm alarm, bool scheduled)
+    {
+        if (screen is "ring" or "done") return;
+        active = alarm;
+        session++;
+        puzzleIndex = 0;
+        mistakes = 0;
+        started = DateTime.Now;
+        newOnes = new();
+        confirmDismiss = false;
+        screen = "ring";
+        if (scheduled)
+        {
+            alarm.LastRang = Alarm.DateString(started);
+            await SaveData();
+        }
+    }
+
+    private async Task Mistake()
+    {
+        if (screen != "ring") return;
+        mistakes++;
+        newOnes.AddRange(data.Tracker.MistakeMade(DateTime.Now));
+        await SaveData();
+    }
+
+    private async Task Solved()
+    {
+        if (screen != "ring" || active == null) return;
+        DateTime now = DateTime.Now;
+        newOnes.AddRange(data.Tracker.PuzzleSolved(active.Puzzles[puzzleIndex], now));
+        if (puzzleIndex + 1 < active.Puzzles.Count) puzzleIndex++;
+        else
+        {
+            elapsed = now - started;
+            newOnes.AddRange(data.Tracker.AlarmFinished(mistakes, elapsed, now));
+            screen = "done";
+        }
+        await SaveData();
+    }
+
+    private void ShowAchievements() => screen = "achievements";
+
+    private void GoHome()
+    {
+        active = null;
+        confirmDismiss = false;
+        screen = "home";
+    }
+
+    public void Dispose() { lifetime.Cancel(); lifetime.Dispose(); }
+}
